@@ -3,6 +3,8 @@
 from common.unittests import StatsTest
 from common.tlopostats import Daemon
 
+import socket
+import time
 import unittest
 
 
@@ -120,6 +122,27 @@ class TestRPC(StatsTest):
                           })
 
         # Cleanup:
+        d.stop()
+        self.resetDatabase()
+
+    def test_idle_connection_is_closed(self):
+        d = Daemon()
+        d.start()
+
+        # Connect and send nothing. The daemon should close the socket
+        # after its read timeout (30s) instead of holding it open.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(40)
+        sock.connect(('127.0.0.1', 8964))
+        start = time.time()
+        self.assertEqual(sock.recv(1024), '')
+        self.assertLess(time.time() - start, 40)
+        sock.close()
+
+        # The daemon should still answer normal requests:
+        result = self.doRPC('list')
+        self.assertTrue(result['success'])
+
         d.stop()
         self.resetDatabase()
 
