@@ -8,16 +8,40 @@
 
 #include <iostream>
 
-RPCConnection::RPCConnection(tcp::socket* socket) : m_socket(socket), m_buffer(SOCK_BUFFER_SIZE)
+RPCConnection::RPCConnection(tcp::socket* socket) : m_socket(socket), m_buffer(SOCK_BUFFER_SIZE),
+    m_timer(socket->get_io_service()), m_alive(std::make_shared<bool>(true))
 {
+    // Drop clients that connect and never send a full request line.
+    m_timer.expires_from_now(boost::posix_time::seconds(RPC_READ_TIMEOUT_SECS));
+    auto alive = m_alive;
+    m_timer.async_wait([this, alive](const boost::system::error_code& ec) {
+        if (*alive)
+            handle_timeout(ec);
+    });
+
     async_read_until(*m_socket, m_buffer,
                      '\n', boost::bind(&RPCConnection::handle_read, this,
                                       boost::asio::placeholders::error,
                                       boost::asio::placeholders::bytes_transferred));
 }
 
+void RPCConnection::handle_timeout(const boost::system::error_code& ec)
+{
+    if (ec)
+        return; // timer was cancelled
+
+    std::cerr << "rpc connection timed out waiting for a request" << std::endl;
+
+    // Closing the socket completes the pending read with an error, and
+    // handle_read() then calls finish().
+    boost::system::error_code ignored;
+    m_socket->close(ignored);
+}
+
 void RPCConnection::handle_read(const boost::system::error_code& ec, size_t bytes)
 {
+    m_timer.cancel();
+
     if (ec.value() != 0)
     {
         finish();
@@ -234,6 +258,7 @@ void RPCConnection::handle_write(const boost::system::error_code&, size_t)
 
 void RPCConnection::finish()
 {
+    *m_alive = false;
     delete m_socket;
     delete this;
 }
